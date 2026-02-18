@@ -84,10 +84,17 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
     synchronized void register(final Cluster cluster) {
         logger.info("Registering with cluster. Executing any queued events to complete Openfire cluster formation.");
         this.cluster = cluster;
+        this.clusterNodesInfo.clear();
 
         for (final Member member : cluster.getMembers()) {
-            clusterNodesInfo.put(ClusteredCacheFactory.getNodeID(member),
-                    new HazelcastClusterNodeInfo(member, cluster.getClusterTime()));
+            final NodeID nodeID = ClusteredCacheFactory.getNodeID(member);
+            final ClusterNodeInfo preexistingValue = clusterNodesInfo.put(nodeID, new HazelcastClusterNodeInfo(member, cluster.getClusterTime()));
+
+            // Ensure that the cluster nodes have unique NodeID values.
+            if (preexistingValue != null)
+            {
+                throw new IllegalStateException("Unable to register to the cluster. The cluster contains nodes (servers) with the same NodeID '" + nodeID + "'. Each cluster node MUST have a unique nodeID value. Check the configured NodeID value (e.g. in openfire.xml) and ensure that it's a unique value in the cluster.");
+            }
         }
 
         // Runs the queued events, in the order in which they arrived.
@@ -153,6 +160,16 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
         done = false;
     }
 
+    /**
+     * Checks whether a member is another cluster member than the local one, that uses the node ID of the local node.
+     *
+     * @param member the member to check
+     * @return true if the member is not the local member, but has the node ID of the local member
+     */
+    private boolean isOtherMemberWithLocalNodeID(final Member member) {
+        return !member.localMember() && ClusteredCacheFactory.getNodeID(member).equals(ClusteredCacheFactory.getNodeID(cluster.getLocalMember()));
+    }
+
     boolean isSeniorClusterMember() {
         // first cluster member is the oldest
         final Iterator<Member> members = cluster.getMembers().iterator();
@@ -192,6 +209,12 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
                 queue(event, () -> memberAdded(event));
                 return;
             }
+        }
+
+        if (isOtherMemberWithLocalNodeID(event.getMember())) {
+            // Such a member normally refuses to join when it registers, and then leaves. It must not be taken for this node. See issue #124.
+            logger.warn("Ignoring the cluster member {} that joined with the node ID of this node: {}. It normally leaves the cluster again, but not when it runs a version without the node ID check or when clusters merged after a split-brain. Each cluster node must have a unique node ID.", event.getMember().getUuid(), ClusteredCacheFactory.getNodeID(event.getMember()));
+            return;
         }
 
         final boolean wasSenior = isSenior;
@@ -275,6 +298,12 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
                 queue(event, () -> memberRemoved(event));
                 return;
             }
+        }
+
+        if (isOtherMemberWithLocalNodeID(event.getMember())) {
+            // Openfire must not be told that the node with this node's ID left. See issue #124.
+            logger.debug("Ignoring the removal of the cluster member {} that had the node ID of this node: {}.", event.getMember().getUuid(), ClusteredCacheFactory.getNodeID(event.getMember()));
+            return;
         }
 
         isSenior = isSeniorClusterMember();

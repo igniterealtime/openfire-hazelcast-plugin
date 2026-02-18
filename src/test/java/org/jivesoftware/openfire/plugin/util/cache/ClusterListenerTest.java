@@ -275,6 +275,84 @@ public class ClusterListenerTest
     }
 
     /**
+     * Verifies that another member that joins with the node ID of this node is not taken for this node: the cluster
+     * node information of this node is not replaced by that of the other member.
+     */
+    @Test(timeout = 10_000)
+    public void testJoiningMemberWithLocalNodeIdIsIgnored()
+    {
+        // Setup test fixture.
+        final Member local = mockMember("local", true);
+        final Member duplicate = mockMember("local", false);
+        when(duplicate.getAttribute(HazelcastClusterNodeInfo.HOST_NAME_ATTRIBUTE)).thenReturn("duplicate.example.org");
+        final Cluster cluster = mock(Cluster.class);
+        when(cluster.getMembers()).thenReturn(new LinkedHashSet<>(List.of(local)));
+        when(cluster.getLocalMember()).thenReturn(local);
+
+        final ClusterListener listener = new ClusterListener();
+        try (final MockedStatic<ClusterManager> clusterManager = mockStatic(ClusterManager.class);
+             final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(CacheFactory::getPluginName).thenReturn(ClusteredCacheFactory.PLUGIN_NAME);
+            listener.register(cluster);
+            listener.joinCluster();
+            final String expectedHostName = hostNameOf(listener, "local");
+
+            // Execute system under test.
+            listener.memberAdded(new MembershipEvent(cluster, duplicate, MembershipEvent.MEMBER_ADDED, new LinkedHashSet<>(List.of(local, duplicate))));
+
+            // Verify result.
+            Assert.assertEquals("The cluster node information of this node should not be replaced by that of another member that joined with its node ID.", expectedHostName, hostNameOf(listener, "local"));
+        }
+    }
+
+    /**
+     * Verifies that another member that leaves with the node ID of this node is not taken for this node: Openfire is
+     * not told that the node with this node's ID left, and this node stays known in the list of cluster nodes.
+     */
+    @Test(timeout = 10_000)
+    public void testLeavingMemberWithLocalNodeIdIsIgnored()
+    {
+        // Setup test fixture.
+        final Member local = mockMember("local", true);
+        final Member duplicate = mockMember("local", false);
+        final Cluster cluster = mock(Cluster.class);
+        when(cluster.getMembers()).thenReturn(new LinkedHashSet<>(List.of(local)));
+        when(cluster.getLocalMember()).thenReturn(local);
+
+        final ClusterListener listener = new ClusterListener();
+        try (final MockedStatic<ClusterManager> clusterManager = mockStatic(ClusterManager.class);
+             final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(CacheFactory::getPluginName).thenReturn(ClusteredCacheFactory.PLUGIN_NAME);
+            listener.register(cluster);
+            listener.joinCluster();
+
+            // Execute system under test.
+            listener.memberRemoved(new MembershipEvent(cluster, duplicate, MembershipEvent.MEMBER_REMOVED, new LinkedHashSet<>(List.of(local))));
+
+            // Verify result.
+            Assert.assertNotNull("This node should still be known after another member with its node ID left.", hostNameOf(listener, "local"));
+            clusterManager.verify(() -> ClusterManager.fireLeftCluster(any()), never().description("Openfire should not be told that the node with this node's ID left when another member with that ID leaves."));
+        }
+    }
+
+    /**
+     * Returns the host name in the cluster node information that a listener holds for a node.
+     *
+     * @param listener the listener that holds the cluster node information
+     * @param nodeId the Openfire node ID of the node
+     * @return the host name of the node, or null if the listener holds no information for it
+     */
+    private static String hostNameOf(final ClusterListener listener, final String nodeId)
+    {
+        final NodeID expected = NodeID.getInstance(nodeId.getBytes(StandardCharsets.UTF_8));
+        return listener.getClusterNodesInfo().stream()
+            .filter(info -> info.getNodeID().equals(expected))
+            .map(ClusterNodeInfo::getHostName)
+            .findFirst()
+            .orElse(null);
+    }
+
+    /**
      * Creates a mock cluster member that carries the attributes that Openfire nodes publish.
      *
      * @param nodeId the Openfire node ID of the member, or null for a member that does not publish one
