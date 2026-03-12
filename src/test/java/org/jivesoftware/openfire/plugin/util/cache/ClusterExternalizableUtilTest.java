@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2022-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2022-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,13 +21,12 @@ import org.jivesoftware.util.cache.CacheFactory;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 
 import java.io.*;
-import java.util.Collection;
-import java.util.LinkedList;
-import java.util.List;
+import java.util.*;
 
 public class ClusterExternalizableUtilTest
 {
@@ -56,21 +55,18 @@ public class ClusterExternalizableUtilTest
         elements.add((DefaultElement) m1.getElement());
         elements.add((DefaultElement) m2.getElement());
 
-        final ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        final ObjectOutputStream oos = new ObjectOutputStream(bos);
-        oos.writeObject(elements);
-        oos.close();
-        final byte[] buf = bos.toByteArray();
-
+        final byte[] buf = javaSerialize(elements);
         final byte[] data = Bytes.concat(new byte[]{10}, intToByteArray(buf.length), buf);
 
         // Execute system under test.
-        final DataInput in = new DataInputStream(new ByteArrayInputStream(data));
-        final Object o = ClusterExternalizableUtil.readObject(in);
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
 
-        // Verify results.
-        Assert.assertTrue(o instanceof LinkedList);
-        Assert.assertEquals(elements.size(), ((Collection) o).size());
+        // Verify result.
+        Assert.assertTrue("Expected a serialized LinkedList to be deserialized as a LinkedList, but got: " + result, result instanceof LinkedList);
+        Assert.assertEquals("Expected the deserialized collection to hold as many elements as the serialized one.", elements.size(), ((Collection<?>) result).size());
     }
 
     /**
@@ -94,38 +90,386 @@ public class ClusterExternalizableUtilTest
         elements.add((DefaultElement) m1.getElement());
         elements.add((DefaultElement) m2.getElement());
 
-        final ByteArrayOutputStream bos1 = new ByteArrayOutputStream();
-        final ObjectOutputStream oos1 = new ObjectOutputStream(bos1);
-        oos1.writeObject(elements.get(0));
-        oos1.close();
-        final byte[] buf1 = bos1.toByteArray();
-
-        final ByteArrayOutputStream bos2 = new ByteArrayOutputStream();
-        final ObjectOutputStream oos2 = new ObjectOutputStream(bos2);
-        oos2.writeObject(elements.get(1));
-        oos2.close();
-        final byte[] buf2 = bos2.toByteArray();
-
+        final byte[] buf1 = javaSerialize(elements.get(0));
+        final byte[] buf2 = javaSerialize(elements.get(1));
         final byte[] data = Bytes.concat(new byte[]{2}, intToByteArray(elements.size()), new byte[] {10}, intToByteArray(buf1.length), buf1, new byte[] {10}, intToByteArray(buf2.length), buf2);
 
-        // Execute system under test & verify results
-        final DataInput in = new DataInputStream(new ByteArrayInputStream(data));
-        Object o;
-        o = ClusterExternalizableUtil.readObject(in);
-        Assert.assertTrue(o instanceof Integer);
-        o = ClusterExternalizableUtil.readObject(in);
-        Assert.assertTrue(String.valueOf(o), o instanceof DefaultElement);
-        Assert.assertEquals(elements.get(0).asXML(), ((DefaultElement)o).asXML());
-        o = ClusterExternalizableUtil.readObject(in);
-        Assert.assertTrue(o instanceof DefaultElement);
-        Assert.assertEquals(elements.get(1).asXML(), ((DefaultElement)o).asXML());
+        // Execute system under test.
+        final Object count;
+        final Object first;
+        final Object second;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            count = ClusterExternalizableUtil.readObject(in);
+            first = ClusterExternalizableUtil.readObject(in);
+            second = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertEquals("Expected the first object read from the stream to be the element count.", elements.size(), count);
+        Assert.assertTrue("Expected the second object read from the stream to be an element, but got: " + first, first instanceof DefaultElement);
+        Assert.assertEquals("Expected the second object read from the stream to equal the first serialized element.", elements.get(0).asXML(), ((DefaultElement) first).asXML());
+        Assert.assertTrue("Expected the third object read from the stream to be an element, but got: " + second, second instanceof DefaultElement);
+        Assert.assertEquals("Expected the third object read from the stream to equal the second serialized element.", elements.get(1).asXML(), ((DefaultElement) second).asXML());
     }
 
-    private byte[] intToByteArray(final int i) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        DataOutputStream dos = new DataOutputStream(bos);
-        dos.writeInt(i);
-        dos.flush();
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() returns null when the type tag indicates a null value (tag 0).
+     */
+    @Test
+    public void testReadObjectNull() throws Exception
+    {
+        // Setup test fixture.
+        final byte[] data = new byte[]{0};
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertNull("Expected type tag 0 to be read as null.", result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() correctly deserializes a Long value (tag 1).
+     */
+    @Test
+    public void testReadObjectLong() throws Exception
+    {
+        // Setup test fixture.
+        final long value = Long.MIN_VALUE;
+        final byte[] data;
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeByte(1);
+            dos.writeLong(value);
+            dos.flush();
+            data = bos.toByteArray();
+        }
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertEquals("Expected type tag 1 to be read as the Long that was written.", value, result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() correctly deserializes a String value (tag 3).
+     */
+    @Test
+    public void testReadObjectString() throws Exception
+    {
+        // Setup test fixture.
+        final String value = "Test String With Unicode: \uD834\uDD1E";
+        final byte[] data;
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeByte(3);
+            dos.writeUTF(value);
+            dos.flush();
+            data = bos.toByteArray();
+        }
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertEquals("Expected type tag 3 to be read as the String that was written, including characters outside the BMP.", value, result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() correctly deserializes a Double value (tag 4).
+     */
+    @Test
+    public void testReadObjectDouble() throws Exception
+    {
+        // Setup test fixture.
+        final double value = Double.MAX_VALUE;
+        final byte[] data;
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeByte(4);
+            dos.writeDouble(value);
+            dos.flush();
+            data = bos.toByteArray();
+        }
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertEquals("Expected type tag 4 to be read as the Double that was written.", value, result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() correctly deserializes a Float value (tag 5).
+     */
+    @Test
+    public void testReadObjectFloat() throws Exception
+    {
+        // Setup test fixture.
+        final float value = Float.MAX_VALUE;
+        final byte[] data;
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeByte(5);
+            dos.writeFloat(value);
+            dos.flush();
+            data = bos.toByteArray();
+        }
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertEquals("Expected type tag 5 to be read as the Float that was written.", value, result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() correctly deserializes a Boolean value (tag 6).
+     */
+    @Test
+    public void testReadObjectBoolean() throws Exception
+    {
+        // Setup test fixture.
+        final byte[] data;
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeByte(6);
+            dos.writeBoolean(true);
+            dos.flush();
+            data = bos.toByteArray();
+        }
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertEquals("Expected type tag 6 to be read as the Boolean that was written.", Boolean.TRUE, result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() correctly deserializes a Date value (tag 8).
+     */
+    @Test
+    public void testReadObjectDate() throws Exception
+    {
+        // Setup test fixture.
+        final Date value = new Date(1_000_000_000_000L);
+        final byte[] data;
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeByte(8);
+            dos.writeLong(value.getTime());
+            dos.flush();
+            data = bos.toByteArray();
+        }
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertEquals("Expected type tag 8 to be read as the Date that was written.", value, result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() correctly deserializes a byte array (tag 9).
+     */
+    @Test
+    public void testReadObjectByteArray() throws Exception
+    {
+        // Setup test fixture.
+        final byte[] value = new byte[]{(byte) 0xDE, (byte) 0xAD, (byte) 0xBE, (byte) 0xEF};
+        final byte[] data;
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeByte(9);
+            dos.writeInt(value.length);
+            dos.write(value);
+            dos.flush();
+            data = bos.toByteArray();
+        }
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertTrue("Expected type tag 9 to be read as a byte array, but got: " + result, result instanceof byte[]);
+        Assert.assertArrayEquals("Expected type tag 9 to be read as the bytes that were written.", value, (byte[]) result);
+    }
+
+    /**
+     * Verifies that ClusterExternalizableUtil.readObject() throws an IOException for an unrecognised type tag.
+     */
+    @Test
+    public void testReadObjectUnknownTypeTag() throws Exception
+    {
+        // Setup test fixture.
+        // Type tag 7 is not assigned. The trailing bytes make sure that a tag that is wrongly read as a value does not
+        // run out of input, which would also raise an IOException.
+        final byte[] data = new byte[]{7, 0, 0, 0, 0, 0, 0, 0, 0};
+
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            // Execute system under test.
+            final ThrowingRunnable read = () -> ClusterExternalizableUtil.readObject(in);
+
+            // Verify result.
+            Assert.assertThrows("Expected an unassigned type tag to be refused with an IOException.", IOException.class, read);
+        }
+    }
+
+    /**
+     * Verifies that a Map with non-String Serializable keys survives a write/read round-trip through
+     * writeSerializableMap/readSerializableMap.
+     */
+    @Test
+    public void testWriteReadSerializableMapNonStringKeys() throws Exception
+    {
+        // Setup test fixture.
+        final Map<Integer, UUID> input = new HashMap<>();
+        input.put(1, UUID.fromString("00000000-0000-0000-0000-000000000001"));
+        input.put(2, UUID.fromString("00000000-0000-0000-0000-000000000002"));
+
+        final Bus bus = new Bus();
+        new ClusterExternalizableUtil().writeSerializableMap(bus.getDataOutput(), input);
+
+        // Execute system under test.
+        final Map<Integer, UUID> result = new HashMap<>();
+        final int reportedCount = new ClusterExternalizableUtil().readSerializableMap(
+            bus.getDataInput(), result, getClass().getClassLoader());
+
+        // Verify result.
+        Assert.assertEquals("Expected readSerializableMap to report the number of entries that were written.", input.size(), reportedCount);
+        Assert.assertEquals("Expected the map that was read to equal the map that was written, including its Integer keys.", input, result);
+    }
+
+    /**
+     * Verifies that deserializing an object for the first time registers its class in the cache.
+     */
+    @Test
+    public void testFirstDeserializationPopulatesClassCache() throws Exception
+    {
+        // Setup test fixture.
+        ClusterExternalizableUtil.purgeCachedClassDefinitions();
+        final byte[] buf = javaSerialize(UUID.fromString("00000000-0000-0000-0000-000000000001"));
+        final byte[] data = Bytes.concat(new byte[]{10}, intToByteArray(buf.length), buf);
+
+        // Execute system under test.
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertTrue("Expected the UUID class to be cached after its first deserialization.", ClusterExternalizableUtil.isClassCached(UUID.class.getName()));
+    }
+
+    /**
+     * Verifies that after calling purgeCachedClassDefinitions, deserialization still succeeds (the cache
+     * miss is handled gracefully by reloading the class).
+     */
+    @Test
+    public void testPurgeCachedClassDefinitionsAllowsSubsequentDeserialization() throws Exception
+    {
+        // Setup test fixture.
+        final UUID value = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        final byte[] buf = javaSerialize(value);
+        final byte[] data = Bytes.concat(new byte[]{10}, intToByteArray(buf.length), buf);
+
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            ClusterExternalizableUtil.readObject(in);
+        }
+        ClusterExternalizableUtil.purgeCachedClassDefinitions();
+        final boolean cachedAfterPurge = ClusterExternalizableUtil.isClassCached(UUID.class.getName());
+
+        // Execute system under test.
+        final Object result;
+        try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+            result = ClusterExternalizableUtil.readObject(in);
+        }
+
+        // Verify result.
+        Assert.assertFalse("Expected the UUID class to be removed from the cache by the purge.", cachedAfterPurge);
+        Assert.assertEquals("Expected an object to be deserialized after the class cache was purged.", value, result);
+    }
+
+    /**
+     * Serializes an object with standard Java serialization.
+     *
+     * @param object the object to serialize.
+     * @return the serialized form.
+     */
+    private static byte[] javaSerialize(final Object object) throws IOException {
+        final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (final ObjectOutputStream oos = new ObjectOutputStream(bos)) {
+            oos.writeObject(object);
+        }
         return bos.toByteArray();
+    }
+
+    /**
+     * Encodes an int as the four bytes that DataOutput.writeInt produces.
+     *
+     * @param i the value to encode.
+     * @return the encoded value.
+     */
+    private byte[] intToByteArray(final int i) throws IOException {
+        try (final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+             final DataOutputStream dos = new DataOutputStream(bos)) {
+            dos.writeInt(i);
+            dos.flush();
+            return bos.toByteArray();
+        }
+    }
+
+    /**
+     * Utility class that generates a DataOutput and DataInput that share a common resource, meaning that what is
+     * written to the DataOutput becomes available for reading on the DataInput.
+     *
+     * Instances are single-use. DataOutput should be written to before DataInput is obtained.
+     */
+    public static class Bus
+    {
+        final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+
+        /**
+         * Returns a DataOutput that writes to the shared buffer.
+         *
+         * @return a DataOutput backed by this bus.
+         */
+        public DataOutput getDataOutput() {
+            return new DataOutputStream(baos);
+        }
+
+        /**
+         * Returns a DataInput that reads what was written to the shared buffer so far.
+         *
+         * @return a DataInput backed by a copy of this bus's content.
+         */
+        public DataInput getDataInput() {
+            return new DataInputStream(new ByteArrayInputStream(baos.toByteArray()));
+        }
     }
 }
