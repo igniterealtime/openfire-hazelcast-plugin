@@ -63,7 +63,7 @@ open source <a href="http://www.hazelcast.org">Hazelcast In-Memory Data Grid</a>
 framework in lieu of an expensive proprietary third-party product.
 </p>
 <p>
-The current version of the plugin uses Hazelcast release 5.5.0
+The current version of the plugin uses Hazelcast release 5.7.0
 </p>
 <h3>Clustering vs. Federation</h3>
 <p>XMPP is designed to scale in ways that are similar to email. Each Openfire
@@ -143,6 +143,7 @@ basic scalability, note that this approach is not considered adequate for true l
 nor does it provide high availability (HA) from a client perspective. If you are evaluating
 these options, you can <a href="http://en.wikipedia.org/wiki/Round-robin_DNS">read more here</a>.
 </p>
+<a name="upgrading"></a>
 <h2>Upgrading the Hazelcast Plugin</h2>
 <p>
 The process of upgrading the Hazelcast plugin requires a few additional steps when
@@ -217,13 +218,13 @@ that will be added to the plugin's classpath. This allows a custom Hazelcast
 configuration file to be located outside the Openfire home directory.</li>
 <li><em>hazelcast.config.jmx.enabled</em> (false): Enables JMX support for
 the Hazelcast cluster if JMX has been enabled via the Openfire admin console.
-Refer to the <a href="https://docs.hazelcast.com/hazelcast/5.5/maintain-cluster/monitoring#monitoring-with-jmx">
+Refer to the <a href="https://docs.hazelcast.com/hazelcast/5.7/maintain-cluster/monitoring#monitoring-with-jmx">
 Hazelcast JMX docs</a> for additional information.</li>
 </ol>
 <em>Note:</em> The default <code>hazelcast-cache-config.xml</code> file included with the plugin will include a file
 <code>conf/hazelcast-local-config.xml</code> that will be preserved between plugin updates. It is recommended that
 local changes are kept in this file.
-<p>The Hazelcast plugin uses the <a href="https://docs.hazelcast.com/hazelcast/5.5/configuration/configuring-declaratively">
+<p>The Hazelcast plugin uses the <a href="https://docs.hazelcast.com/hazelcast/5.7/configuration/configuring-declaratively">
 XML configuration builder</a> to initialize the cluster from the XML file <code>conf/hazelcast-local-config.xml</code>.
 By default the cluster members will attempt to discover each other via UDP multicast at the
 following location:
@@ -248,7 +249,7 @@ following alternative:
 &lt;/join&gt;
 ...
 </pre>
-<p>Please refer to the <a href="https://docs.hazelcast.com/hazelcast/5.5/">
+<p>Please refer to the <a href="https://docs.hazelcast.com/hazelcast/5.7/">
 Hazelcast reference manual</a> for more information.
 </p>
 <h3>A Word About Garbage Collection</h3>
@@ -395,6 +396,19 @@ com.hazelcast.config.InvalidConfigurationException: cvc-complex-type.2.4.a: Inva
 <p>
     <code>2024.11.05 18:59:24.051 ERROR [PluginMonitorTask-2]: com.hazelcast.instance.impl.Node - Node creation failed
         java.lang.IllegalStateException: CP subsystem is a licensed feature. Please ensure you have an Enterprise license that enables CP.</code>
+</p>
+
+<h2>Q&A for upgrade hazelcast.jar to 5.7.0 Release 1 (which upgrades Hazelcast from 5.5.0 to 5.7.0)</h2>
+<p>
+    When upgrading to hazelcast.jar 5.7.0 Release 1 from an earlier version, a minor upgrade of the Hazelcast library is
+    introduced (from 5.5.0 to 5.7.0). The community edition of Hazelcast does not support cluster members of different
+    minor versions running together, so upgrade using one of the procedures in the
+    <a href="#upgrading">Upgrading the Hazelcast Plugin</a> section. Do not upgrade one server at a time while the
+    others keep running in the cluster.
+</p>
+<p>
+    An existing <code>conf/hazelcast-local-config.xml</code> that refers to the 5.5 configuration schema continues to
+    work unchanged.
 </p>
 </body>
 </html>
