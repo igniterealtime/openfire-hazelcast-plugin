@@ -2,7 +2,7 @@
 <hazelcast xmlns="http://www.hazelcast.com/schema/config"
            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
            xsi:schemaLocation="http://www.hazelcast.com/schema/config
-           https://www.hazelcast.com/schema/config/hazelcast-config-5.5.xsd">
+           https://www.hazelcast.com/schema/config/hazelcast-config-5.7.xsd">
     <network>
         <port auto-increment="true" port-count="100">5701</port>
         <outbound-ports>
@@ -10,7 +10,7 @@
         </outbound-ports>
         <join>
             <!-- More about join type, you can get help from
-            https://github.com/hazelcast/hazelcast/blob/v5.5.0/hazelcast/src/main/resources/hazelcast-full-example.xml
+            https://github.com/hazelcast/hazelcast/blob/v5.7.0/hazelcast/src/main/resources/hazelcast-full-example.xml
             Now support multicast, tcp-ip, aws, gcp, azure, kubernetes, eureka, and your self discovery-strategies -->
             <multicast enabled="true">
                 <multicast-group>224.2.2.3</multicast-group>
@@ -19,7 +19,7 @@
             <tcp-ip enabled="false"/>
         </join>
         <!-- The following enables TCP/IP based discovery of cluster members
-        See https://github.com/hazelcast/hazelcast/blob/v5.5.0/hazelcast/src/main/resources/hazelcast-full-example.xml#L492
+        See https://github.com/hazelcast/hazelcast/blob/v5.7.0/hazelcast/src/main/resources/hazelcast-full-example.xml#L492
         -->
         <!--
         <join>
