@@ -13,6 +13,8 @@
 <%@ page import="org.jivesoftware.util.cache.Cache" %>
 <%@ page import="java.text.DecimalFormat" %>
 <%@ page import="java.text.NumberFormat" %>
+<%@ page import="java.net.URLEncoder" %>
+<%@ page import="java.nio.charset.StandardCharsets" %>
 <%@ page import="java.util.*" %>
 <%@ page import="org.slf4j.LoggerFactory" %>
 
@@ -260,7 +262,7 @@ refreshed every 10 seconds.
 
 <br/>
 
-[<a href="system-clustering-node.jsp?clear=true&UID=<%=uid%>">Clear Cache Stats</a>]
+[<a href="system-clustering-node.jsp?clear=true&amp;UID=<%= uid == null ? "" : URLEncoder.encode(uid, StandardCharsets.UTF_8) %>">Clear Cache Stats</a>]
 
 <br /><br />
 
