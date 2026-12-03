@@ -9,9 +9,12 @@
 <%@ page import="org.jivesoftware.util.JiveGlobals" %>
 <%@ page import="org.jivesoftware.util.LocaleUtils" %>
 <%@ page import="org.jivesoftware.util.ParamUtils" %>
+<%@ page import="org.jivesoftware.util.StringUtils" %>
 <%@ page import="org.jivesoftware.util.cache.Cache" %>
 <%@ page import="java.text.DecimalFormat" %>
 <%@ page import="java.text.NumberFormat" %>
+<%@ page import="java.net.URLEncoder" %>
+<%@ page import="java.nio.charset.StandardCharsets" %>
 <%@ page import="java.util.*" %>
 <%@ page import="org.slf4j.LoggerFactory" %>
 
@@ -183,7 +186,7 @@ refreshed every 10 seconds.
     <tr bgcolor="#ffffcc">
 
         <td nowrap class="c1">
-            <%= m.getHostName() %><br/><%= m.getNodeID() %>
+            <%= StringUtils.escapeForXML(m.getHostName()) %><br/><%= StringUtils.escapeForXML(m.getNodeID().toString()) %>
         </td>
 
         <td class="c2" valign="middle">
@@ -259,7 +262,7 @@ refreshed every 10 seconds.
 
 <br/>
 
-[<a href="system-clustering-node.jsp?clear=true&UID=<%=uid%>">Clear Cache Stats</a>]
+[<a href="system-clustering-node.jsp?clear=true&amp;UID=<%= uid == null ? "" : URLEncoder.encode(uid, StandardCharsets.UTF_8) %>">Clear Cache Stats</a>]
 
 <br /><br />
 
@@ -267,7 +270,7 @@ refreshed every 10 seconds.
 <tr>
     <td width="1%"><img src="images/server-network-48x48.gif" width="48" height="48" border="0" alt="" hspace="10"></td>
     <td width="99%">
-        <span style="font-size:1.1em;"><b>Node Details: <%= member.getHostName() %> (<%= member.getNodeID() %>)</b></span>
+        <span style="font-size:1.1em;"><b>Node Details: <%= StringUtils.escapeForXML(member.getHostName()) %> (<%= StringUtils.escapeForXML(member.getNodeID().toString()) %>)</b></span>
         <br />
         <span style="font-size:0.9em;">
         Joined: <%= JiveGlobals.formatDateTime(new Date(member.getJoinedTime())) %>
@@ -329,7 +332,7 @@ Cache statistics for this cluster node appear below.
 %>
     <tr>
         <td class="c1">
-            <%= cacheName %>
+            <%= StringUtils.escapeForXML(cacheName) %>
         </td>
         <td class="c2">
 
