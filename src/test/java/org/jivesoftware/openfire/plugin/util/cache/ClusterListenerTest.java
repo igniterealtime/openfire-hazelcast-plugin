@@ -26,6 +26,7 @@ import org.jivesoftware.openfire.cluster.NodeID;
 import org.jivesoftware.openfire.container.PluginManager;
 import org.jivesoftware.openfire.handler.PresenceUpdateHandler;
 import org.jivesoftware.openfire.plugin.util.cluster.HazelcastClusterNodeInfo;
+import org.jivesoftware.util.cache.CacheFactory;
 import org.junit.AfterClass;
 import org.junit.Assert;
 import org.junit.BeforeClass;
@@ -234,6 +235,42 @@ public class ClusterListenerTest
             Assert.assertFalse("The member that left should not be known after registration, as its queued memberRemoved event should have been processed.", leavingMemberKnown);
             clusterManager.verify(() -> ClusterManager.fireLeftCluster(any()), never().description("Openfire should not be told that another node left before it was told that this node joined."));
             clusterManager.verify(ClusterManager::fireMarkedAsSeniorClusterMember, never().description("Openfire should not be told that this node became the senior member before it was told that this node joined."));
+        }
+    }
+
+    /**
+     * Verifies that, after a join that failed once Openfire was told that this node joined is abandoned, the removal of
+     * another member does not tell Openfire that a node left, as Openfire is being told that this node left the cluster.
+     */
+    @Test(timeout = 10_000)
+    public void testAbandonedJoinDoesNotFireLeftClusterForOtherNodes()
+    {
+        // Setup test fixture.
+        final Member local = mockMember("local", true);
+        final Member other = mockMember("other", false);
+        final Cluster cluster = mock(Cluster.class);
+        when(cluster.getMembers()).thenReturn(new LinkedHashSet<>(List.of(other, local)));
+        when(cluster.getLocalMember()).thenReturn(local);
+
+        final ClusterListener listener = new ClusterListener();
+        try (final MockedStatic<ClusterManager> clusterManager = mockStatic(ClusterManager.class);
+             final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(CacheFactory::getPluginName).thenReturn(ClusteredCacheFactory.PLUGIN_NAME);
+            cacheFactory.when(() -> CacheFactory.doClusterTask(any())).thenThrow(new IllegalStateException("Simulated failure to join."));
+            listener.register(cluster);
+            Assert.assertThrows("The join should fail, as informing the other nodes fails.", IllegalStateException.class, listener::joinCluster);
+
+            when(cluster.getMembers()).thenReturn(new LinkedHashSet<>(List.of(local))); // the other node has left
+
+            // Execute system under test.
+            final boolean wasJoinedClusterFired = listener.abandonJoin();
+            listener.memberRemoved(new MembershipEvent(cluster, other, MembershipEvent.MEMBER_REMOVED, new LinkedHashSet<>(List.of(local))));
+
+            // Verify result.
+            Assert.assertTrue("Abandoning the join should report that Openfire was told that this node joined, as the join failed only after that.", wasJoinedClusterFired);
+            Assert.assertFalse("Abandoning the join a second time should not report that Openfire is to be told that this node left again.", listener.abandonJoin());
+            clusterManager.verify(() -> ClusterManager.fireLeftCluster(any()), never().description("Openfire should not be told that another node left after the join of this node was abandoned."));
+            clusterManager.verify(ClusterManager::fireMarkedAsSeniorClusterMember, never().description("Openfire should not be told that this node became the senior member after its join was abandoned."));
         }
     }
 
