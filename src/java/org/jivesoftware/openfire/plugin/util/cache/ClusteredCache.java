@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 1999-2009 Jive Software, 2024-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 1999-2009 Jive Software, 2024-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -310,10 +310,10 @@ public class ClusteredCache<K extends Serializable, V extends Serializable> impl
         }
 
         if (getCapacityUnit() != null && getCapacityUnit() == CapacityUnit.BYTES) {
-            return config.getEvictionConfig().getSize() * 1024 * 1024L; // Hazelcast stores this as megabyte, not byte.
+            return size * 1024L * 1024L; // Hazelcast stores this as megabyte, not byte.
         }
 
-        return config.getEvictionConfig().getSize();
+        return size;
     }
 
     @Override
@@ -334,7 +334,12 @@ public class ClusteredCache<K extends Serializable, V extends Serializable> impl
 
     @Override
     public long getMaxLifetime() {
-        return config.getTimeToLiveSeconds() * 1000L;
+        // Hazelcast never expires entries with a time to live of 0 or Integer.MAX_VALUE. Openfire's value for that is -1.
+        final int timeToLiveSeconds = config.getTimeToLiveSeconds();
+        if (timeToLiveSeconds <= 0 || timeToLiveSeconds == Integer.MAX_VALUE) {
+            return -1;
+        }
+        return timeToLiveSeconds * 1000L;
     }
 
     @Override
