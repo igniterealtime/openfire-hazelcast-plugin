@@ -17,6 +17,10 @@ package org.jivesoftware.openfire.plugin.util.cache;
 
 import com.hazelcast.cluster.Cluster;
 import com.hazelcast.cluster.Member;
+import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.core.IExecutorService;
+import com.hazelcast.core.MemberLeftException;
+import com.hazelcast.spi.exception.TargetNotMemberException;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.container.PluginManager;
@@ -34,9 +38,13 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -148,6 +156,173 @@ public class ClusteredCacheFactoryTest
                 setCluster(null);
             }
         }
+    }
+
+    /**
+     * Verifies that an asynchronous cluster task for a node that left the cluster after it was looked up, which
+     * Hazelcast reports at once, fails with the IllegalStateException that Openfire documents and handles.
+     */
+    @Test
+    public void testClusterTaskForNodeThatLeftAfterLookupThrowsIllegalState() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            setCluster(mockClusterWithMember("present"));
+            setHazelcast(mockHazelcastSubmittingTo(CompletableFuture.failedFuture(new TargetNotMemberException("present left"))));
+            try {
+                // Execute system under test.
+                final Throwable thrown = Assert.assertThrows("A cluster task for a node that left the cluster after it was looked up should fail.", RuntimeException.class,
+                    () -> factory.doClusterTask(mock(ClusterTask.class), "present".getBytes(StandardCharsets.UTF_8)));
+
+                // Verify result.
+                Assert.assertEquals("A cluster task for a node that left the cluster after it was looked up should fail with the exception that Openfire documents and handles.", IllegalStateException.class, thrown.getClass());
+            } finally {
+                setHazelcast(null);
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that an asynchronous cluster task that Hazelcast reports as failed at once, for a reason other than the
+     * node having left the cluster, does not fail the call, as before.
+     */
+    @Test
+    public void testClusterTaskOtherFailureDoesNotThrow() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            setCluster(mockClusterWithMember("present"));
+            setHazelcast(mockHazelcastSubmittingTo(CompletableFuture.failedFuture(new RuntimeException("task failed"))));
+            Throwable thrown = null;
+            try {
+                // Execute system under test.
+                try {
+                    factory.doClusterTask(mock(ClusterTask.class), "present".getBytes(StandardCharsets.UTF_8));
+                } catch (final Throwable t) {
+                    thrown = t;
+                }
+
+                // Verify result.
+                Assert.assertNull("A cluster task that failed for a reason other than the node having left the cluster should not fail the call.", thrown);
+            } finally {
+                setHazelcast(null);
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that an asynchronous cluster task for a node that is still in the cluster returns without waiting for the
+     * task to complete, so that the node leaving the cluster while the task runs cannot hold up the caller.
+     */
+    @Test(timeout = 10_000)
+    public void testClusterTaskForNodeThatLeavesWhileRunningDoesNotWait() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            final CompletableFuture<Object> future = new CompletableFuture<>();
+            setCluster(mockClusterWithMember("present"));
+            setHazelcast(mockHazelcastSubmittingTo(future));
+            try {
+                // Execute system under test.
+                factory.doClusterTask(mock(ClusterTask.class), "present".getBytes(StandardCharsets.UTF_8));
+                final boolean doneWhenReturned = future.isDone();
+                final boolean completed = future.completeExceptionally(new MemberLeftException("present left"));
+
+                // Verify result.
+                Assert.assertFalse("An asynchronous cluster task should return before the task completes.", doneWhenReturned);
+                Assert.assertTrue("An asynchronous cluster task should leave its future for Hazelcast to complete, rather than complete or cancel it itself.", completed);
+            } finally {
+                setHazelcast(null);
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that a synchronous cluster task for a node that left the cluster while the task ran returns null, which
+     * Openfire's callers expect for a task that failed, rather than throwing an exception that they do not handle.
+     */
+    @Test
+    public void testSynchronousClusterTaskForNodeThatLeftReturnsNull() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            setCluster(mockClusterWithMember("present"));
+            setHazelcast(mockHazelcastSubmittingTo(CompletableFuture.failedFuture(new MemberLeftException("present left"))));
+            try {
+                // Execute system under test.
+                final Object result = factory.doSynchronousClusterTask(mock(ClusterTask.class), "present".getBytes(StandardCharsets.UTF_8));
+
+                // Verify result.
+                Assert.assertNull("A synchronous cluster task for a node that left the cluster while the task ran should return null.", result);
+            } finally {
+                setHazelcast(null);
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that a synchronous cluster task that fails for a reason other than the node having left the cluster
+     * returns null, as before.
+     */
+    @Test
+    public void testSynchronousClusterTaskOtherFailureReturnsNull() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            setCluster(mockClusterWithMember("present"));
+            setHazelcast(mockHazelcastSubmittingTo(CompletableFuture.failedFuture(new RuntimeException("task failed"))));
+            try {
+                // Execute system under test.
+                final Object result = factory.doSynchronousClusterTask(mock(ClusterTask.class), "present".getBytes(StandardCharsets.UTF_8));
+
+                // Verify result.
+                Assert.assertNull("A synchronous cluster task that failed for a reason other than the node having left the cluster should return null.", result);
+            } finally {
+                setHazelcast(null);
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Creates a mock Hazelcast instance whose executor service answers every task submitted to a member with the given future.
+     *
+     * @param future the future to return for a submitted task
+     * @return the mock Hazelcast instance
+     */
+    private static HazelcastInstance mockHazelcastSubmittingTo(final CompletableFuture<?> future)
+    {
+        final IExecutorService executor = mock(IExecutorService.class);
+        doReturn(future).when(executor).submitToMember(any(Callable.class), any(Member.class));
+        final HazelcastInstance hazelcast = mock(HazelcastInstance.class);
+        when(hazelcast.getExecutorService(anyString())).thenReturn(executor);
+        return hazelcast;
+    }
+
+    /**
+     * Sets the Hazelcast instance that {@link ClusteredCacheFactory} uses, which it otherwise only obtains when clustering starts.
+     *
+     * @param hazelcast the instance to use, or null for none
+     */
+    private static void setHazelcast(final HazelcastInstance hazelcast) throws Exception
+    {
+        final Field field = ClusteredCacheFactory.class.getDeclaredField("hazelcast");
+        field.setAccessible(true);
+        field.set(null, hazelcast);
     }
 
     /**

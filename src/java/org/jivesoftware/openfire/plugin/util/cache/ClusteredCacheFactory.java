@@ -21,6 +21,8 @@ import com.hazelcast.cluster.Cluster;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.cluster.Member;
+import com.hazelcast.core.MemberLeftException;
+import com.hazelcast.spi.exception.TargetNotMemberException;
 import org.jivesoftware.openfire.JMXManager;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.cluster.ClusterEventListener;
@@ -52,6 +54,8 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -431,7 +435,28 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
             // Asynchronously execute the task on the target member
             logger.debug("Executing asynchronous DistributedTask: " + task.getClass().getName());
             checkForPluginClassLoader(task);
-            hazelcast.getExecutorService(HAZELCAST_EXECUTOR_SERVICE_NAME.getValue()).submitToMember(new CallableTask<>(task), member);
+            final Future<?> future = hazelcast.getExecutorService(HAZELCAST_EXECUTOR_SERVICE_NAME.getValue()).submitToMember(new CallableTask<>(task), member);
+            if (future.isDone()) {
+                // A node that left after it was looked up fails the submission at once (#150).
+                try {
+                    future.get();
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (final ExecutionException e) {
+                    if (isMemberGone(e)) {
+                        final String msg = MessageFormat.format("Requested node {0} left the cluster", new String(nodeID, StandardCharsets.UTF_8));
+                        logger.warn(msg);
+                        throw new IllegalStateException(msg, e);
+                    }
+                }
+            } else if (future instanceof CompletionStage<?> stage) {
+                // A node that leaves while the task runs can only be reported once the caller has moved on (#150).
+                stage.whenComplete((result, failure) -> {
+                    if (failure != null && isMemberGone(failure)) {
+                        logger.warn("Cluster task {} may not have been executed, as node {} left the cluster", task.getClass().getName(), new String(nodeID, StandardCharsets.UTF_8));
+                    }
+                });
+            }
         } else {
             final String msg = MessageFormat.format("Requested node {0} not found in cluster", new String(nodeID, StandardCharsets.UTF_8));
             logger.warn(msg);
@@ -519,6 +544,11 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
             } catch (final TimeoutException te) {
                 logger.error("Failed to execute cluster task within {} seconds. Task type: {}. Peer cluster node: {} ({}/{}) {}", MAX_CLUSTER_EXECUTION_TIME.getValue().getSeconds(), task.getClass().getName(), member.getAddress(), member.getUuid(), new String(nodeID, StandardCharsets.UTF_8), member.localMember() ? "local member" : "non-local member", te);
             } catch (final Exception e) {
+                if (isMemberGone(e)) {
+                    // The node left after it was looked up. Openfire's callers expect null for a task that failed (#150).
+                    logger.warn("Cluster task {} was not executed, as node {} left the cluster", task.getClass().getName(), new String(nodeID, StandardCharsets.UTF_8));
+                    return null;
+                }
                 logger.error("Failed to execute cluster task. Task type: {}. Peer cluster node: {} ({}/{}) {}", task.getClass().getName(), member.getAddress(), member.getUuid(), new String(nodeID, StandardCharsets.UTF_8), member.localMember() ? "local member" : "non-local member", e);
             } finally {
                 if (pluginClassLoader != null) {
@@ -545,6 +575,22 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
             result = new HazelcastClusterNodeInfo(member, cluster.getClusterTime());
         }
         return result;
+    }
+
+    /**
+     * Checks whether a failure of a cluster task, or one of its causes, reports that the target member is not, or no
+     * longer, in the cluster.
+     *
+     * @param failure the failure of a cluster task
+     * @return true if the target member is gone, otherwise false
+     */
+    static boolean isMemberGone(final Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof TargetNotMemberException || cause instanceof MemberLeftException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Member getMember(final byte[] nodeID) {
