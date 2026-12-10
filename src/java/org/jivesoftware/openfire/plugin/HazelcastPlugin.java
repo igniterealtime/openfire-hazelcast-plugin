@@ -46,6 +46,7 @@ public class HazelcastPlugin implements Plugin {
     public static final String PLUGIN_NAME = "Hazelcast Plugin"; // Exact match to plugin.xml
     private static final Logger LOGGER = LoggerFactory.getLogger(HazelcastPlugin.class);
     private PluginListener pluginChangeListener;
+    private PluginManagerListener pluginManagerListener;
 
     /**
      * Set while this plugin registers its listener with the plugin manager, which notifies that listener immediately
@@ -57,7 +58,7 @@ public class HazelcastPlugin implements Plugin {
     public void initializePlugin(final PluginManager manager, final File pluginDirectory) {
 
         LOGGER.info("Waiting for other plugins to initialize before initializing clustering");
-        final PluginManagerListener pluginManagerListener = new PluginManagerListener() {
+        pluginManagerListener = new PluginManagerListener() {
             @Override
             public void pluginsMonitored() {
                 if (registering) {
@@ -113,6 +114,7 @@ public class HazelcastPlugin implements Plugin {
         // Shutdown is initiated by XMPPServer before unloading plugins
         if (!XMPPServer.getInstance().isShuttingDown()) {
             try {
+                XMPPServer.getInstance().getPluginManager().removePluginManagerListener(pluginManagerListener);
                 XMPPServer.getInstance().getPluginManager().removePluginListener(pluginChangeListener);
                 ClusterExternalizableUtil.purgeCachedClassDefinitions();
             } catch (Throwable t) {
