@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2009 Jive Software, 2022-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2009 Jive Software, 2022-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,17 +47,35 @@ public class HazelcastPlugin implements Plugin {
     private static final Logger LOGGER = LoggerFactory.getLogger(HazelcastPlugin.class);
     private PluginListener pluginChangeListener;
 
+    /**
+     * Set while this plugin registers its listener with the plugin manager, which notifies that listener immediately
+     * when plugins have already been monitored.
+     */
+    private volatile boolean registering;
+
     @Override
     public void initializePlugin(final PluginManager manager, final File pluginDirectory) {
 
         LOGGER.info("Waiting for other plugins to initialize before initializing clustering");
-        manager.addPluginManagerListener(new PluginManagerListener() {
+        final PluginManagerListener pluginManagerListener = new PluginManagerListener() {
             @Override
             public void pluginsMonitored() {
+                if (registering) {
+                    // Called while the plugin manager is locked to load this plugin, which starting clustering needs (issue #122).
+                    // Stay registered: the plugin monitor notifies again once it has finished loading plugins.
+                    LOGGER.debug("Plugin is loaded after plugins were monitored; clustering starts once the plugin monitor has finished loading plugins");
+                    return;
+                }
                 manager.removePluginManagerListener(this);
                 initializeClustering(pluginDirectory);
             }
-        });
+        };
+        registering = true;
+        try {
+            manager.addPluginManagerListener(pluginManagerListener);
+        } finally {
+            registering = false;
+        }
 
         pluginChangeListener = new PluginListener() {
             @Override
