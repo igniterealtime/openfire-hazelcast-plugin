@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2007-2009 Jive Software, 2024-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2007-2009 Jive Software, 2024-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -264,17 +264,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
         MapConfig cacheConfig = hazelcast.getConfig().getMapConfigOrNull(name);
         if (cacheConfig == null) {
             // static config does not exist. Create a dynamic config.
-            cacheConfig = new MapConfig(name);
-
-            // Determine the time to live. Note that in Hazelcast 0 means "forever", not -1
-            final long openfireLifetimeInMilliseconds = CacheFactory.getMaxCacheLifetime(name);
-            final int hazelcastLifetimeInSeconds = openfireLifetimeInMilliseconds < 0 ? 0 : Math.max((int) (openfireLifetimeInMilliseconds / 1000), 1);
-            // Determine the max cache size. Note that in Hazelcast the max cache size must be positive and is in megabytes
-            final long openfireMaxCacheSizeInBytes = CacheFactory.getMaxCacheSize(name);
-            final int hazelcastMaxCacheSizeInMegaBytes = openfireMaxCacheSizeInBytes < 0 ? Integer.MAX_VALUE : Math.max((int) openfireMaxCacheSizeInBytes / 1024 / 1024, 1);
-            cacheConfig.setTimeToLiveSeconds(hazelcastLifetimeInSeconds);
-            cacheConfig.getEvictionConfig().setMaxSizePolicy(MaxSizePolicy.USED_HEAP_SIZE);
-            cacheConfig.getEvictionConfig().setSize(hazelcastMaxCacheSizeInMegaBytes);
+            cacheConfig = DynamicCacheConfig.create(name, CacheFactory.getMaxCacheLifetime(name), CacheFactory.getMaxCacheSize(name), CacheFactory.hasMaxSizeFromProperty(name));
             logger.debug("Creating dynamic map config for cache={}, dynamicConfig={}", name, cacheConfig);
             hazelcast.getConfig().addMapConfig(cacheConfig);
         } else {
