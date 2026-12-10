@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 1999-2009 Jive Software, 2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 1999-2009 Jive Software, 2024-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,7 +33,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
-import java.time.LocalTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -208,8 +208,8 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
         boolean failed = false;
         if (!ClusteredCacheFactory.PLUGIN_NAME.equals(CacheFactory.getPluginName())) {
             logger.debug("This node now joined a cluster, but the cache factory has not been swapped to '{}' yet. Waiting for that to happen.", ClusteredCacheFactory.PLUGIN_NAME);
-            LocalTime deadLine = LocalTime.now().plusMinutes(10L);
-            while (!ClusteredCacheFactory.PLUGIN_NAME.equals(CacheFactory.getPluginName()) && deadLine.isAfter(LocalTime.now())) {
+            final Instant deadLine = Instant.now().plus(Duration.ofMinutes(10));
+            while (!ClusteredCacheFactory.PLUGIN_NAME.equals(CacheFactory.getPluginName()) && deadLine.isAfter(Instant.now())) {
                 try {
                     Thread.sleep(200);
                 } catch (InterruptedException e) {
@@ -218,11 +218,13 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
                     break;
                 }
             }
-            if (!deadLine.isAfter(LocalTime.now())) {
+            if (!failed && !ClusteredCacheFactory.PLUGIN_NAME.equals(CacheFactory.getPluginName())) {
                 failed = true;
                 logger.warn("Cache factory was not swapped to '{}', but still remains '{}' after a 10 minute wait. Cluster join is not guaranteed to have completed.", ClusteredCacheFactory.PLUGIN_NAME, CacheFactory.getPluginName());
             }
-            logger.debug("Cache factory has been swapped to '{}'. Cluster join is considered complete.", ClusteredCacheFactory.PLUGIN_NAME);
+            if (!failed) {
+                logger.debug("Cache factory has been swapped to '{}'. Cluster join is considered complete.", ClusteredCacheFactory.PLUGIN_NAME);
+            }
         }
 
         return !failed;
