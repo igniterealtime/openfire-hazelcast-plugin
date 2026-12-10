@@ -15,18 +15,28 @@
  */
 package org.jivesoftware.openfire.plugin.util.cache;
 
+import com.hazelcast.cluster.Cluster;
+import com.hazelcast.cluster.Member;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.container.PluginManager;
+import org.jivesoftware.openfire.plugin.util.cluster.HazelcastClusterNodeInfo;
+import org.jivesoftware.util.cache.Cache;
+import org.jivesoftware.util.cache.CacheFactory;
+import org.jivesoftware.util.cache.ClusterTask;
 import org.junit.AfterClass;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.mockito.MockedStatic;
 
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -88,5 +98,82 @@ public class ClusteredCacheFactoryTest
         } finally {
             Thread.interrupted();
         }
+    }
+
+    /**
+     * Verifies that an asynchronous cluster task for a node that is not in the cluster fails with the
+     * IllegalStateException that Openfire's CacheFactoryStrategy documents, and that Openfire's callers handle.
+     */
+    @Test
+    public void testClusterTaskForMissingNodeThrowsIllegalState() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            setCluster(mockClusterWithMember("present"));
+            try {
+                // Execute system under test.
+                final Throwable thrown = Assert.assertThrows("A cluster task for a node that is not in the cluster should fail.", RuntimeException.class,
+                    () -> factory.doClusterTask(mock(ClusterTask.class), "missing".getBytes(StandardCharsets.UTF_8)));
+
+                // Verify result.
+                Assert.assertEquals("A cluster task for a node that is not in the cluster should fail with the exception that Openfire documents and handles.", IllegalStateException.class, thrown.getClass());
+            } finally {
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that a synchronous cluster task for a node that is not in the cluster fails with the
+     * IllegalStateException that Openfire's CacheFactoryStrategy documents, and that Openfire's callers handle.
+     */
+    @Test
+    public void testSynchronousClusterTaskForMissingNodeThrowsIllegalState() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            setCluster(mockClusterWithMember("present"));
+            try {
+                // Execute system under test.
+                final Throwable thrown = Assert.assertThrows("A synchronous cluster task for a node that is not in the cluster should fail.", RuntimeException.class,
+                    () -> factory.doSynchronousClusterTask(mock(ClusterTask.class), "missing".getBytes(StandardCharsets.UTF_8)));
+
+                // Verify result.
+                Assert.assertEquals("A synchronous cluster task for a node that is not in the cluster should fail with the exception that Openfire documents and handles.", IllegalStateException.class, thrown.getClass());
+            } finally {
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Creates a mock cluster that has one member, with the given Openfire node ID.
+     *
+     * @param nodeId the Openfire node ID of the member
+     * @return the mock cluster
+     */
+    private static Cluster mockClusterWithMember(final String nodeId)
+    {
+        final Member member = mock(Member.class);
+        when(member.getAttribute(HazelcastClusterNodeInfo.NODE_ID_ATTRIBUTE)).thenReturn(nodeId);
+        final Cluster cluster = mock(Cluster.class);
+        when(cluster.getMembers()).thenReturn(Set.of(member));
+        return cluster;
+    }
+
+    /**
+     * Sets the cluster that {@link ClusteredCacheFactory} uses, which it otherwise only obtains when clustering starts.
+     *
+     * @param cluster the cluster to use, or null for none
+     */
+    private static void setCluster(final Cluster cluster) throws Exception
+    {
+        final Field field = ClusteredCacheFactory.class.getDeclaredField("cluster");
+        field.setAccessible(true);
+        field.set(null, cluster);
     }
 }

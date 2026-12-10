@@ -435,7 +435,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
         } else {
             final String msg = MessageFormat.format("Requested node {0} not found in cluster", new String(nodeID, StandardCharsets.UTF_8));
             logger.warn(msg);
-            throw new IllegalArgumentException(msg);
+            throw new IllegalStateException(msg);
         }
     }
 
@@ -529,7 +529,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
         } else {
             final String msg = MessageFormat.format("Requested node {0} not found in cluster", new String(nodeID, StandardCharsets.UTF_8));
             logger.warn(msg);
-            throw new IllegalArgumentException(msg);
+            throw new IllegalStateException(msg);
         }
         return result;
     }
