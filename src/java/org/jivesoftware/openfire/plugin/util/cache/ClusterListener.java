@@ -51,7 +51,17 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
 
     private boolean seniorClusterMember = false;
 
-    private CompletableFuture<Cluster> clusterFuture = new CompletableFuture<>();
+    /**
+     * Completed when this listener is registered with the cluster. Events that arrive before then are queued as stages
+     * that depend on this future.
+     */
+    private final CompletableFuture<Cluster> clusterFuture = new CompletableFuture<>();
+
+    /**
+     * The last of the queued events, to which the next event to be queued is chained, to keep events in order.
+     */
+    private CompletableFuture<Cluster> queuedEvents = clusterFuture;
+
     private Cluster cluster; // Must not be used until clusterFuture is done.
     private final Map<NodeID, ClusterNodeInfo> clusterNodesInfo = new ConcurrentHashMap<>();
     
@@ -70,12 +80,14 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
     synchronized void register(final Cluster cluster) {
         logger.info("Registering with cluster. Executing any queued events to complete Openfire cluster formation.");
         this.cluster = cluster;
-        this.clusterFuture.complete(cluster);
 
         for (final Member member : cluster.getMembers()) {
             clusterNodesInfo.put(ClusteredCacheFactory.getNodeID(member),
                     new HazelcastClusterNodeInfo(member, cluster.getClusterTime()));
         }
+
+        // Runs the queued events, in the order in which they arrived.
+        this.clusterFuture.complete(cluster);
     }
 
     synchronized void unregister() {
@@ -83,6 +95,26 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
         if (!this.clusterFuture.isDone()) {
             this.clusterFuture.cancel(true);
         }
+    }
+
+    /**
+     * Queues the processing of an event until this listener is registered with the cluster. Must be called while
+     * holding this instance's monitor.
+     *
+     * @param event the event, used for logging
+     * @param processing the processing of the event
+     */
+    private void queue(final Object event, final Runnable processing) {
+        queuedEvents = queuedEvents.thenApply(c -> {
+            logger.debug("Processing queued event {}", event);
+            try {
+                processing.run();
+            } catch (final RuntimeException e) {
+                // Without this, the failure would also prevent the processing of all events queued after this one.
+                logger.warn("Unable to process queued event {}", event, e);
+            }
+            return c;
+        });
     }
 
     @SuppressWarnings("unchecked")
@@ -151,10 +183,7 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
         synchronized (this) {
             if (!clusterFuture.isDone()) {
                 logger.info("Queue memberAdded event until after cluster has been established.");
-                clusterFuture = clusterFuture.thenApply(e -> {
-                    memberAdded(event);
-                    return e;
-                });
+                queue(event, () -> memberAdded(event));
                 return;
             }
         }
@@ -237,10 +266,7 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
         synchronized (this) {
             if (!clusterFuture.isDone()) {
                 logger.info("Queue memberRemoved event until after cluster has been established.");
-                clusterFuture = clusterFuture.thenApply(e -> {
-                    memberRemoved(event);
-                    return e;
-                });
+                queue(event, () -> memberRemoved(event));
                 return;
             }
         }
@@ -252,6 +278,10 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
             logger.info("Leaving cluster: " + nodeID);
             // This node may have realized that it got kicked out of the cluster
             leaveCluster();
+        } else if (!clusterMember) {
+            // Openfire was not told that this node joined (for example, when this event was queued before the join), so it
+            // is not told that another node left either. See issue #138.
+            logger.debug("Not firing left-cluster for node {}, as this node is not a member of the cluster.", nodeID);
         } else {
             // Trigger event that a node left the cluster
             ClusterManager.fireLeftCluster(nodeID.toByteArray());
@@ -281,11 +311,13 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
 
         synchronized (this) {
             if (!clusterFuture.isDone()) {
+                if (event.getState().equals(LifecycleState.STARTED)) {
+                    // The node joins through an explicit call after registering, so that a failure to join makes starting clustering fail. See issue #138.
+                    logger.debug("Ignoring LifecycleEvent {} that arrived before registration with the cluster: joining follows registration.", event);
+                    return;
+                }
                 logger.info("Queue LifecycleEvent event until after cluster has been established.");
-                clusterFuture = clusterFuture.thenApply(e -> {
-                    stateChanged(event);
-                    return e;
-                });
+                queue(event, () -> stateChanged(event));
                 return;
             }
         }
