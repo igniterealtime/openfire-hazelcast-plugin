@@ -135,7 +135,8 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
     private static Map<String, Map<String, long[]>> cacheStats;
 
     private static HazelcastInstance hazelcast = null;
-    private static Cluster cluster = null;
+    // Becomes null when clustering stops, at any time: read it once into a local variable before using it (#151).
+    private static volatile Cluster cluster = null;
     private ClusterListener clusterListener;
 
     /**
@@ -360,6 +361,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
 
     @Override
     public byte[] getSeniorClusterMemberID() {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (cluster != null && !cluster.getMembers().isEmpty()) {
             final Member oldest = cluster.getMembers().iterator().next();
             return getNodeID(oldest).toByteArray();
@@ -370,6 +372,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
 
     @Override
     public byte[] getClusterMemberID() {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (cluster != null) {
             return getNodeID(cluster.getLocalMember()).toByteArray();
         } else {
@@ -386,6 +389,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
      */
     @Override
     public long getClusterTime() {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         return cluster == null ? System.currentTimeMillis() : cluster.getClusterTime();
     }
 
@@ -396,7 +400,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
      */
     @Override
     public void doClusterTask(final ClusterTask<?> task) {
-
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (cluster == null) {
             return;
         }
@@ -426,10 +430,11 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
      */
     @Override
     public void doClusterTask(final ClusterTask<?> task, final byte[] nodeID) {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (cluster == null) {
             return;
         }
-        final Member member = getMember(nodeID);
+        final Member member = getMember(cluster, nodeID);
         // Check that the requested member was found
         if (member != null) {
             // Asynchronously execute the task on the target member
@@ -471,6 +476,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
      */
     @Override
     public <T> Collection<T> doSynchronousClusterTask(final ClusterTask<T> task, final boolean includeLocalMember) {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (cluster == null) {
             return Collections.emptyList();
         }
@@ -522,10 +528,11 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
      */
     @Override
     public <T> T doSynchronousClusterTask(final ClusterTask<T> task, final byte[] nodeID) {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (cluster == null) {
             return null;
         }
-        final Member member = getMember(nodeID);
+        final Member member = getMember(cluster, nodeID);
         T result = null;
         // Check that the requested member was found
         if (member != null) {
@@ -566,11 +573,12 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
 
     @Override
     public ClusterNodeInfo getClusterNodeInfo(final byte[] nodeID) {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (cluster == null) {
             return null;
         }
         ClusterNodeInfo result = null;
-        final Member member = getMember(nodeID);
+        final Member member = getMember(cluster, nodeID);
         if (member != null) {
             result = new HazelcastClusterNodeInfo(member, cluster.getClusterTime());
         }
@@ -593,7 +601,14 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
         return false;
     }
 
-    private Member getMember(final byte[] nodeID) {
+    /**
+     * Finds the member of the cluster that has the given Openfire node ID.
+     *
+     * @param cluster the cluster to search
+     * @param nodeID the Openfire node ID of the member
+     * @return the member, or null if the cluster has no member with that node ID
+     */
+    private static Member getMember(final Cluster cluster, final byte[] nodeID) {
         final NodeID memberToFind = NodeID.getInstance(nodeID);
         for (final Member member : cluster.getMembers()) {
             if (memberToFind.equals(getNodeID(member))) {
@@ -605,6 +620,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
 
     @Override
     public void updateCacheStats(final Map<String, Cache> caches) {
+        final Cluster cluster = ClusteredCacheFactory.cluster;
         if (!caches.isEmpty() && cluster != null) {
             // Create the cacheStats map if necessary.
             if (cacheStats == null) {
