@@ -20,6 +20,7 @@ import com.hazelcast.cluster.Member;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.core.IExecutorService;
 import com.hazelcast.core.MemberLeftException;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.TargetNotMemberException;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.cluster.ClusterNodeInfo;
@@ -40,6 +41,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -436,6 +438,46 @@ public class ClusteredCacheFactoryTest
                 // Verify result.
                 Assert.assertArrayEquals("The senior member that was found before clustering stopped should be returned, without a NullPointerException.", "senior".getBytes(StandardCharsets.UTF_8), result);
             } finally {
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that cache statistics are published to the Hazelcast instance that is running, and not to one that was
+     * used before clustering was restarted.
+     */
+    @Test
+    public void testCacheStatsPublishedToRunningInstanceAfterRestart() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            final Cluster cluster = mock(Cluster.class);
+            final Member local = mockMember("local");
+            when(cluster.getLocalMember()).thenReturn(local);
+            final IMap<Object, Object> oldMap = mock(IMap.class);
+            final HazelcastInstance oldInstance = mock(HazelcastInstance.class);
+            doReturn(oldMap).when(oldInstance).getMap(anyString());
+            final IMap<Object, Object> newMap = mock(IMap.class);
+            final HazelcastInstance newInstance = mock(HazelcastInstance.class);
+            doReturn(newMap).when(newInstance).getMap(anyString());
+            final Map<String, Cache> caches = Map.of("test-cache", mock(Cache.class));
+            setCluster(cluster);
+            setHazelcast(oldInstance);
+            try {
+                factory.updateCacheStats(caches);
+                setHazelcast(newInstance); // as after clustering was stopped and started again
+
+                // Execute system under test.
+                factory.updateCacheStats(caches);
+
+                // Verify result.
+                verify(newMap, times(1).description("The statistics should have been published to the map of the running instance.")).put(any(), any());
+                verify(oldMap, times(1).description("The statistics should have been published to the map of the earlier instance only while it was running.")).put(any(), any());
+            } finally {
+                setHazelcast(null);
                 setCluster(null);
             }
         }

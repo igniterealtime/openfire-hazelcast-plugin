@@ -129,11 +129,6 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
      */
     private ExternalizableUtilStrategy serializationStrategy;
 
-    /**
-     * Storage for cache statistics
-     */
-    private static Map<String, Map<String, long[]>> cacheStats;
-
     private static HazelcastInstance hazelcast = null;
     // Becomes null when clustering stops, at any time: read it once into a local variable before using it (#151).
     private static volatile Cluster cluster = null;
@@ -276,8 +271,6 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
 
     @Override
     public void stopCluster() {
-        // Stop the cache services.
-        cacheStats = null;
         // Update the running state of the cluster
         state = State.stopped;
 
@@ -621,11 +614,8 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
     @Override
     public void updateCacheStats(final Map<String, Cache> caches) {
         final Cluster cluster = ClusteredCacheFactory.cluster;
-        if (!caches.isEmpty() && cluster != null) {
-            // Create the cacheStats map if necessary.
-            if (cacheStats == null) {
-                cacheStats = hazelcast.getMap("opt-$cacheStats");
-            }
+        final HazelcastInstance hazelcast = ClusteredCacheFactory.hazelcast;
+        if (!caches.isEmpty() && cluster != null && hazelcast != null) {
             final String uid = getNodeID(cluster.getLocalMember()).toString();
             final Map<String, long[]> stats = new HashMap<>();
             for (final String cacheName : caches.keySet()) {
@@ -641,8 +631,9 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
                 info[4] = cache.getCacheMisses();
                 stats.put(cacheName, info);
             }
-            // Publish message
-            cacheStats.put(uid, stats);
+            // Publish to the map of the running instance, looked up each time: a map kept from an instance that has since
+            // been shut down can no longer be written to (#153).
+            hazelcast.getMap("opt-$cacheStats").put(uid, stats);
         }
     }
 
