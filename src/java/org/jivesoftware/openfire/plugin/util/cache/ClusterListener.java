@@ -75,6 +75,10 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
      * Flag that indicates if we've joined a cluster or not
      */
     private boolean clusterMember = false;
+    /**
+     * Whether Openfire was told that this node joined the cluster, and not since then that it left.
+     */
+    private boolean joinedClusterFired = false;
     private boolean isSenior;
 
     synchronized void register(final Cluster cluster) {
@@ -132,6 +136,7 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
         seniorClusterMember = isSeniorClusterMember();
 
         ClusterManager.fireJoinedCluster(false);
+        joinedClusterFired = true;
 
         if (seniorClusterMember) {
             ClusterManager.fireMarkedAsSeniorClusterMember();
@@ -165,6 +170,7 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
         // Trigger event. Wait until the listeners have processed the event. Caches will be populated
         // again with local content.
         ClusterManager.fireLeftCluster();
+        joinedClusterFired = false;
 
         if (!XMPPServer.getInstance().isShuttingDown()) {
             // Remove traces of directed presences sent from local entities to handlers that no longer exist
@@ -278,22 +284,32 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
             logger.info("Leaving cluster: " + nodeID);
             // This node may have realized that it got kicked out of the cluster
             leaveCluster();
-        } else if (!clusterMember) {
-            // Openfire was not told that this node joined (for example, when this event was queued before the join), so it
-            // is not told that another node left either. See issue #138.
-            logger.debug("Not firing left-cluster for node {}, as this node is not a member of the cluster.", nodeID);
         } else {
-            // Trigger event that a node left the cluster
-            ClusterManager.fireLeftCluster(nodeID.toByteArray());
+            final boolean firedLeftCluster;
+            synchronized (this) {
+                // Under the monitor, so that a join that is abandoned (see #abandonJoin()) cannot change the membership in between.
+                if (!clusterMember) {
+                    // Openfire was not told that this node joined (for example, when this event was queued before the join), so it
+                    // is not told that another node left either. See issue #138.
+                    logger.debug("Not firing left-cluster for node {}, as this node is not a member of the cluster.", nodeID);
+                    firedLeftCluster = false;
+                } else {
+                    // Trigger event that a node left the cluster
+                    ClusterManager.fireLeftCluster(nodeID.toByteArray());
 
-            if (!seniorClusterMember && isSeniorClusterMember()) {
-                seniorClusterMember = true;
-                ClusterManager.fireMarkedAsSeniorClusterMember();
+                    if (!seniorClusterMember && isSeniorClusterMember()) {
+                        seniorClusterMember = true;
+                        ClusterManager.fireMarkedAsSeniorClusterMember();
+                    }
+                    firedLeftCluster = true;
+                }
             }
 
-            // Remove traces of directed presences sent from local entities to handlers that no longer exist.
-            // At this point c2s sessions are gone from the routing table so we can identify expired sessions
-            XMPPServer.getInstance().getPresenceUpdateHandler().removedExpiredPresences();
+            if (firedLeftCluster) {
+                // Remove traces of directed presences sent from local entities to handlers that no longer exist.
+                // At this point c2s sessions are gone from the routing table so we can identify expired sessions
+                XMPPServer.getInstance().getPresenceUpdateHandler().removedExpiredPresences();
+            }
         }
         // Delete nodeID instance (release from memory)
         NodeID.deleteInstance(nodeID.toByteArray());
@@ -330,5 +346,21 @@ public class ClusterListener implements MembershipListener, LifecycleListener {
     }
     boolean isClusterMember() {
         return clusterMember;
+    }
+
+    /**
+     * Gives up the membership of a join that failed: from now on, this listener no longer considers this node a member
+     * of the cluster, and does not tell Openfire about other nodes leaving it. The caller is to tell Openfire that this
+     * node left, if this returns true.
+     *
+     * @return true if Openfire was told that this node joined the cluster, and not since then that it left
+     */
+    synchronized boolean abandonJoin() {
+        final boolean wasJoinedClusterFired = joinedClusterFired;
+        logger.debug("Abandoning the join of the cluster [clusterMember={}, joinedClusterFired={}]", clusterMember, joinedClusterFired);
+        clusterMember = false;
+        seniorClusterMember = false;
+        joinedClusterFired = false;
+        return wasJoinedClusterFired;
     }
 }

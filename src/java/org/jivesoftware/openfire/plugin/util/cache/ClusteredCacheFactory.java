@@ -182,12 +182,18 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
             config.setProperty("hazelcast.jmx.detailed", "true");
         }
 
-        // Ensure that listeners are added before the cluster is initialized, to prevent missing events due to a race condition. See issue #103.
-        clusterListener = new ClusterListener();
-        config.addListenerConfig(new ListenerConfig(clusterListener));
-
+        ListenerConfig clusterListenerConfig = null;
         int retry = 0;
         do {
+            // Ensure that listeners are added before the cluster is initialized, to prevent missing events due to a race condition. See issue #103.
+            // Each attempt gets a new listener, so that nothing of a failed attempt carries over to the next.
+            if (clusterListenerConfig != null) {
+                config.getListenerConfigs().remove(clusterListenerConfig);
+            }
+            clusterListener = new ClusterListener();
+            clusterListenerConfig = new ListenerConfig(clusterListener);
+            config.addListenerConfig(clusterListenerConfig);
+            hazelcast = null;
             try {
                 hazelcast = Hazelcast.newHazelcastInstance(config);
                 cluster = hazelcast.getCluster();
@@ -199,8 +205,43 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
                 break;
             } catch (final Exception e) {
                 cluster = null;
+                if (clusterListener.abandonJoin()) {
+                    // Openfire was told that this node joined the cluster, and may use caches of this instance. Tell it that the node left, before the instance is shut down.
+                    logger.debug("Firing left-cluster for the failed attempt {} to start clustering, which got as far as joining the cluster.", retry + 1);
+                    fireLeftClusterAndWaitToComplete(Duration.ofSeconds(30));
+                }
+                // Cache creation waits for this, as there is no Hazelcast instance until a retry succeeds. Set only after the
+                // left-cluster event: a thread waiting in cache creation holds a lock that Openfire needs to process that event.
+                state = State.starting;
                 clusterListener.unregister();
-                if (retry < CLUSTER_STARTUP_RETRY_COUNT.getValue()) {
+                if (hazelcast != null) {
+                    // The instance started before the failure. It must not stay in the cluster while this node continues without it.
+                    logger.debug("Shutting down the Hazelcast instance of the failed attempt {} to start clustering.", retry + 1);
+                    // A graceful shutdown can clear a pending interrupt, which must still end the start. A start that is
+                    // cancelled does not wait for a graceful shutdown.
+                    final boolean interrupted = Thread.interrupted();
+                    try {
+                        if (interrupted) {
+                            logger.debug("Terminating, rather than shutting down, the Hazelcast instance of the failed attempt {} to start clustering, as the start was interrupted.", retry + 1);
+                            hazelcast.getLifecycleService().terminate();
+                        } else {
+                            hazelcast.shutdown();
+                        }
+                    } catch (final Exception shutdownException) {
+                        logger.warn("Unable to shut down the Hazelcast instance of the failed attempt to start clustering. Terminating it instead.", shutdownException);
+                        try {
+                            hazelcast.getLifecycleService().terminate();
+                        } catch (final Exception terminateException) {
+                            logger.warn("Unable to terminate the Hazelcast instance of the failed attempt to start clustering.", terminateException);
+                        }
+                    } finally {
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    hazelcast = null;
+                }
+                if (retry < CLUSTER_STARTUP_RETRY_COUNT.getValue() && !Thread.currentThread().isInterrupted()) {
                     logger.warn("Failed to start clustering (" + e.getMessage() + "); " +
                         "will retry in " + StringUtils.getFullElapsedTime(CLUSTER_STARTUP_RETRY_TIME.getValue()));
                     try {
@@ -214,6 +255,12 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
                 }
             }
         } while (retry++ < CLUSTER_STARTUP_RETRY_COUNT.getValue() && !Thread.currentThread().isInterrupted());
+
+        if (cluster == null && state != State.stopped) {
+            // Interrupted while waiting to retry: without this, cache creation would wait for the start to finish forever.
+            logger.error("Interrupted while starting clustering - continuing in local mode");
+            state = State.stopped;
+        }
 
         if (oldLoader != null) {
             // Restore previous class loader
@@ -642,12 +689,23 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
             // Add a listener at the ultimate end of the list of all listeners, to detect that left-cluster event handling
             // has been invoked for all before proceeding.
             ClusterManager.addListener(clusterEventListener, Integer.MAX_VALUE);
-            logger.debug("Firing leftCluster() event");
-            ClusterManager.fireLeftCluster();
+            // Openfire does not queue the event when the thread is interrupted. Queue it anyway, and stop waiting after.
+            final boolean interrupted = Thread.interrupted();
+            logger.debug("Firing leftCluster() event [interrupted={}]", interrupted);
+            try {
+                ClusterManager.fireLeftCluster();
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             logger.debug("Waiting for leftCluster() event to be called [timeout={}]", StringUtils.getFullElapsedTime(timeout));
             if (!leftClusterSemaphore.tryAcquire(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 logger.warn("Timeout waiting for leftCluster() event to be called [timeout={}]", StringUtils.getFullElapsedTime(timeout));
             }
+        } catch (final InterruptedException e) {
+            logger.debug("Interrupted while waiting for leftCluster() event to be called; no longer waiting.");
+            Thread.currentThread().interrupt();
         } catch (final Exception e) {
             logger.error("Unexpected exception waiting for clustering to shut down", e);
         } finally {
