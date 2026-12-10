@@ -22,6 +22,7 @@ import com.hazelcast.core.IExecutorService;
 import com.hazelcast.core.MemberLeftException;
 import com.hazelcast.spi.exception.TargetNotMemberException;
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.cluster.ClusterNodeInfo;
 import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.container.PluginManager;
 import org.jivesoftware.openfire.plugin.util.cluster.HazelcastClusterNodeInfo;
@@ -35,9 +36,12 @@ import org.junit.Test;
 import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,6 +51,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -323,6 +329,131 @@ public class ClusteredCacheFactoryTest
         final Field field = ClusteredCacheFactory.class.getDeclaredField("hazelcast");
         field.setAccessible(true);
         field.set(null, hazelcast);
+    }
+
+    /**
+     * Verifies that looking up a cluster node does not fail with a NullPointerException when clustering is stopped
+     * while the lookup runs.
+     */
+    @Test
+    public void testClusterNodeInfoWhenClusteringStopsDuringLookup() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            final Member member = mockMember("present");
+            final Cluster cluster = mock(Cluster.class);
+            when(cluster.getMembers()).then(invocation -> { setCluster(null); return Set.of(member); });
+            setCluster(cluster);
+            try {
+                // Execute system under test.
+                final ClusterNodeInfo result = factory.getClusterNodeInfo("present".getBytes(StandardCharsets.UTF_8));
+
+                // Verify result.
+                Assert.assertNotNull("The node that was found before clustering stopped should be described, without a NullPointerException.", result);
+            } finally {
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that a synchronous cluster task for all members does not fail with a NullPointerException when
+     * clustering is stopped while the members are selected.
+     */
+    @Test
+    public void testSynchronousClusterTaskWhenClusteringStopsDuringSelection() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            final Member local = mockMember("local");
+            final Cluster cluster = mock(Cluster.class);
+            when(cluster.getLocalMember()).then(invocation -> { setCluster(null); return local; });
+            when(cluster.getMembers()).thenReturn(Set.of(local));
+            setCluster(cluster);
+            try {
+                // Execute system under test.
+                final Collection<Object> result = factory.doSynchronousClusterTask(mock(ClusterTask.class), false);
+
+                // Verify result.
+                Assert.assertTrue("A task for the other members of a cluster with only the local member should have no results, without a NullPointerException.", result.isEmpty());
+            } finally {
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that an asynchronous cluster task for all members does not fail with a NullPointerException when
+     * clustering is stopped while the members are selected.
+     */
+    @Test
+    public void testClusterTaskWhenClusteringStopsDuringSelection() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            final Member local = mockMember("local");
+            final Cluster cluster = mock(Cluster.class);
+            when(cluster.getLocalMember()).then(invocation -> { setCluster(null); return local; });
+            when(cluster.getMembers()).thenReturn(Set.of(local));
+            setCluster(cluster);
+            try {
+                // Execute system under test.
+                factory.doClusterTask(mock(ClusterTask.class));
+
+                // Verify result.
+                verify(cluster, times(1).description("The members should have been selected from the cluster that was checked, without a NullPointerException.")).getMembers();
+            } finally {
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Verifies that looking up the senior cluster member does not fail with a NullPointerException when clustering is
+     * stopped while the lookup runs.
+     */
+    @Test
+    public void testSeniorClusterMemberIDWhenClusteringStopsDuringLookup() throws Exception
+    {
+        // Setup test fixture.
+        try (final MockedStatic<CacheFactory> cacheFactory = mockStatic(CacheFactory.class)) {
+            cacheFactory.when(() -> CacheFactory.createLocalCache(anyString())).thenReturn(mock(Cache.class));
+            final ClusteredCacheFactory factory = new ClusteredCacheFactory();
+            final Member senior = mockMember("senior");
+            final Cluster cluster = mock(Cluster.class);
+            when(cluster.getMembers()).then(invocation -> { setCluster(null); return Set.of(senior); });
+            setCluster(cluster);
+            try {
+                // Execute system under test.
+                final byte[] result = factory.getSeniorClusterMemberID();
+
+                // Verify result.
+                Assert.assertArrayEquals("The senior member that was found before clustering stopped should be returned, without a NullPointerException.", "senior".getBytes(StandardCharsets.UTF_8), result);
+            } finally {
+                setCluster(null);
+            }
+        }
+    }
+
+    /**
+     * Creates a mock cluster member with the given Openfire node ID.
+     *
+     * @param nodeId the Openfire node ID of the member
+     * @return the mock member
+     */
+    private static Member mockMember(final String nodeId)
+    {
+        final Member member = mock(Member.class);
+        when(member.getAttribute(HazelcastClusterNodeInfo.NODE_ID_ATTRIBUTE)).thenReturn(nodeId);
+        when(member.getUuid()).thenReturn(UUID.randomUUID());
+        when(member.getSocketAddress()).thenReturn(InetSocketAddress.createUnresolved("localhost", 5701));
+        return member;
     }
 
     /**
