@@ -43,6 +43,12 @@
 <h1>
 Hazelcast Clustering Plugin Changelog
 </h1>
+<p><b>5.7.0 Release 1</b> -- tbd</p>
+<strong>NOTE: The community edition of Hazelcast does not support cluster members of different minor versions running together. Stop Openfire on all servers, upgrade the plugin on each one, and then start them again (Option 1 in the 'Upgrading the Hazelcast Plugin' section of the readme). A server upgraded while the others keep running is not allowed to join them and carries on outside the cluster, and upgrading the remaining servers one at a time does not bring it back. If that has happened, stop Openfire on all servers and start them again: they form one cluster only after all of them have restarted.</strong>
+<ul>
+    <li>[<a href='https://github.com/igniterealtime/openfire-hazelcast-plugin/issues/131'>Issue #131</a>] - Upgrade to Hazelcast 5.7.0</li>
+</ul>
+
 <p><b>5.5.0 Release 2</b> -- December 11, 2026</p>
 <ul>
     <li>[<a href='https://github.com/igniterealtime/openfire-hazelcast-plugin/issues/157'>Issue #157</a>] - Find Openfire's classes when cached data is read on a thread of Java's shared thread pool</li>
