@@ -163,6 +163,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
         final ClassLoader oldLoader = Thread.currentThread().getContextClassLoader();
         final ClassLoader loader = new ClusterClassLoader();
         Thread.currentThread().setContextClassLoader(loader);
+        ClusterExternalizableUtil.setClusterClassLoader(loader);
 
         // Prepare for the cluster configuration.
         final Config config = new ClasspathXmlConfig(HAZELCAST_CONFIG_FILE.getValue());
@@ -265,6 +266,11 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
             state = State.stopped;
         }
 
+        if (cluster == null) {
+            // Clustering does not run, and stopCluster() is not called for a start that failed.
+            ClusterExternalizableUtil.setClusterClassLoader(null);
+        }
+
         if (oldLoader != null) {
             // Restore previous class loader
             Thread.currentThread().setContextClassLoader(oldLoader);
@@ -292,6 +298,7 @@ public class ClusteredCacheFactory implements CacheFactoryStrategy {
         XMPPServer.getInstance().setRemoteSessionLocator(null);
         // Set the old serialization strategy was using before clustering was loaded
         ExternalizableUtil.getInstance().setStrategy(serializationStrategy);
+        ClusterExternalizableUtil.setClusterClassLoader(null);
     }
 
     @Override
