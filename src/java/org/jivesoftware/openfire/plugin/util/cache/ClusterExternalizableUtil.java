@@ -28,6 +28,7 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
@@ -41,6 +42,8 @@ import org.jivesoftware.util.cache.CacheFactory;
 import org.jivesoftware.util.cache.ExternalizableUtilStrategy;
 
 import com.hazelcast.core.HazelcastInstance;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -52,6 +55,14 @@ import javax.annotation.Nullable;
  * @author Gaston Dombiak
  */
 public class ClusterExternalizableUtil implements ExternalizableUtilStrategy {
+
+    private static final Logger Log = LoggerFactory.getLogger(ClusterExternalizableUtil.class);
+
+    /**
+     * The class loader with which Hazelcast finds the classes of Openfire and its plugins, while clustering runs.
+     */
+    @Nullable
+    private static volatile ClassLoader clusterClassLoader;
 
     private static final Cache<String, Class<?>> CLASS_CACHE = CacheFactory.createLocalCache("Cluster Class Definitions");
 
@@ -519,15 +530,86 @@ public class ClusterExternalizableUtil implements ExternalizableUtilStrategy {
         }
         if (theClassLoader == null) {
             theClassLoader = Thread.currentThread().getContextClassLoader();
-        }
-        if (theClassLoader != null) {
-            if (className.startsWith("[")) {
-                return Class.forName(className, true, theClassLoader);
-            } else {
-                return theClassLoader.loadClass(className);
+            if (theClassLoader != null) {
+                try {
+                    return loadClassWith(theClassLoader, className);
+                } catch (final ClassNotFoundException e) {
+                    // The context class loader of some threads (such as those of ForkJoinPool.commonPool) cannot see the
+                    // classes of Openfire and its plugins. See issue #157.
+                    final List<ClassLoader> fallbacks = getFallbackClassLoaders();
+                    fallbacks.remove(theClassLoader);
+                    if (fallbacks.isEmpty()) {
+                        throw e;
+                    }
+                    Log.debug("Class '{}' is not found by the context class loader of thread '{}'. Trying class loaders {} instead.", className, Thread.currentThread().getName(), fallbacks);
+                    ClassNotFoundException failure = e;
+                    for (final ClassLoader fallback : fallbacks) {
+                        try {
+                            return loadClassWith(fallback, className);
+                        } catch (final ClassNotFoundException fallbackException) {
+                            fallbackException.addSuppressed(failure);
+                            failure = fallbackException;
+                        }
+                    }
+                    throw failure;
+                }
             }
         }
+        if (theClassLoader != null) {
+            return loadClassWith(theClassLoader, className);
+        }
         return Class.forName(className);
+    }
+
+    /**
+     * Loads a class, or an array class, with a particular class loader.
+     *
+     * @param classLoader the class loader to use.
+     * @param className the binary name of the class.
+     * @return the class.
+     * @throws ClassNotFoundException if the class loader cannot find the class.
+     */
+    @Nonnull
+    private static Class<?> loadClassWith(@Nonnull final ClassLoader classLoader, @Nonnull final String className) throws ClassNotFoundException
+    {
+        if (className.startsWith("[")) {
+            return Class.forName(className, true, classLoader);
+        } else {
+            return classLoader.loadClass(className);
+        }
+    }
+
+    /**
+     * Sets the class loader with which Hazelcast finds the classes of Openfire and its plugins. Classes that the context
+     * class loader of the current thread and the class loader of this plugin cannot find are looked up with this class
+     * loader.
+     *
+     * @param classLoader the class loader, or null when clustering stops.
+     */
+    static void setClusterClassLoader(@Nullable final ClassLoader classLoader)
+    {
+        clusterClassLoader = classLoader;
+    }
+
+    /**
+     * Returns the class loaders to try, in order, for a class that the context class loader of the current thread cannot
+     * find: the class loader of this plugin, which finds the classes of Openfire, and, while clustering runs, the class
+     * loader that Hazelcast uses, which also finds the classes of all other plugins.
+     *
+     * @return a new, modifiable list of class loaders.
+     */
+    @Nonnull
+    private static List<ClassLoader> getFallbackClassLoaders()
+    {
+        // The class loader of this plugin comes first: unlike the cluster class loader, it finds Openfire's classes
+        // without taking the lock of Openfire's PluginManager. See issue #157.
+        final List<ClassLoader> result = new ArrayList<>(2);
+        result.add(ClusterExternalizableUtil.class.getClassLoader());
+        final ClassLoader cluster = clusterClassLoader;
+        if (cluster != null) {
+            result.add(cluster);
+        }
+        return result;
     }
 
     private static final Class[] PRIMITIVE_CLASSES_ARRAY = {int.class, long.class, boolean.class, byte.class,

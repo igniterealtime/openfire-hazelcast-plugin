@@ -26,7 +26,10 @@ import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 
 import java.io.*;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class ClusterExternalizableUtilTest
 {
@@ -443,6 +446,149 @@ public class ClusterExternalizableUtilTest
             return bos.toByteArray();
         }
     }
+
+    /**
+     * Verifies that an object can be read on a thread whose context class loader cannot find the classes of Openfire
+     * (as is the case for threads of ForkJoinPool.commonPool), when those classes have not been cached. See issue #157.
+     */
+    @Test(timeout = 10_000)
+    public void testReadObjectOnThreadWithContextClassLoaderThatCannotFindOpenfireClasses() throws Exception
+    {
+        // Setup test fixture.
+        final Message message = new Message();
+        message.setBody("test");
+        final byte[] buf = javaSerialize(message.getElement());
+        final byte[] data = Bytes.concat(new byte[]{10}, intToByteArray(buf.length), buf);
+        ClusterExternalizableUtil.purgeCachedClassDefinitions();
+        final ClassLoader bootstrapOnly = new URLClassLoader(new URL[0], null);
+        final AtomicReference<Object> result = new AtomicReference<>();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final Thread thread = new Thread(() -> {
+            try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
+                result.set(ClusterExternalizableUtil.readObject(in));
+            } catch (final Throwable t) {
+                failure.set(t);
+            }
+        });
+        thread.setContextClassLoader(bootstrapOnly);
+
+        // Execute system under test.
+        thread.start();
+        thread.join();
+
+        // Verify result.
+        Assert.assertNull("Expected the element to be read although the context class loader of the thread cannot find its class, but reading failed with: " + failure.get(), failure.get());
+        Assert.assertTrue("Expected a serialized element to be deserialized as a DefaultElement, but got: " + result.get(), result.get() instanceof DefaultElement);
+    }
+
+    /**
+     * Verifies that a class that neither the context class loader of the thread nor the class loader of the plugin can
+     * find (such as a class of another plugin) is looked up with the cluster class loader. See issue #157.
+     */
+    @Test(timeout = 10_000)
+    public void testLoadClassFallsBackToClusterClassLoader() throws Exception
+    {
+        // Setup test fixture.
+        final String className = "org.example.OnlyInAnotherPlugin";
+        final Class<?> expected = StandInClass.class;
+        final ClassLoader otherPlugins = new ClassLoader(null) {
+            @Override
+            protected Class<?> findClass(final String name) throws ClassNotFoundException {
+                if (name.equals(className)) {
+                    return expected;
+                }
+                throw new ClassNotFoundException(name);
+            }
+        };
+        ClusterExternalizableUtil.purgeCachedClassDefinitions();
+        ClusterExternalizableUtil.setClusterClassLoader(otherPlugins);
+        try {
+            // Execute system under test.
+            final Object result = loadClassOnThreadWithBootstrapOnlyContextClassLoader(className);
+
+            // Verify result.
+            Assert.assertSame("Expected the class that only the cluster class loader can find to be found through it, but got: " + result, expected, result);
+        } finally {
+            ClusterExternalizableUtil.setClusterClassLoader(null);
+            ClusterExternalizableUtil.purgeCachedClassDefinitions();
+        }
+    }
+
+    /**
+     * Verifies that a class that the class loader of the plugin can find is not looked up with the cluster class loader,
+     * which takes the lock of Openfire's PluginManager for every lookup. See issue #157.
+     */
+    @Test(timeout = 10_000)
+    public void testLoadClassPrefersPluginClassLoaderOverClusterClassLoader() throws Exception
+    {
+        // Setup test fixture.
+        final String className = DefaultElement.class.getName();
+        final ClassLoader clusterStandIn = new ClassLoader(null) {
+            @Override
+            protected Class<?> findClass(final String name) {
+                return StandInClass.class;
+            }
+        };
+        ClusterExternalizableUtil.purgeCachedClassDefinitions();
+        ClusterExternalizableUtil.setClusterClassLoader(clusterStandIn);
+        try {
+            // Execute system under test.
+            final Object result = loadClassOnThreadWithBootstrapOnlyContextClassLoader(className);
+
+            // Verify result.
+            Assert.assertSame("Expected a class that the class loader of the plugin can find to be found through it, rather than through the cluster class loader, but got: " + result, DefaultElement.class, result);
+        } finally {
+            ClusterExternalizableUtil.setClusterClassLoader(null);
+            ClusterExternalizableUtil.purgeCachedClassDefinitions();
+        }
+    }
+
+    /**
+     * Verifies that a class that no class loader can find is reported as not found, with the failure of the context class
+     * loader of the thread kept as a suppressed exception. See issue #157.
+     */
+    @Test(timeout = 10_000)
+    public void testLoadClassNotFoundByAnyClassLoader() throws Exception
+    {
+        // Setup test fixture.
+        final String className = "org.example.DoesNotExist";
+        ClusterExternalizableUtil.purgeCachedClassDefinitions();
+
+        // Execute system under test.
+        final Object result = loadClassOnThreadWithBootstrapOnlyContextClassLoader(className);
+
+        // Verify result.
+        Assert.assertTrue("Expected a class that no class loader can find to fail with a ClassNotFoundException, but got: " + result, result instanceof ClassNotFoundException);
+        Assert.assertEquals("Expected the failure of the context class loader to be kept as a suppressed exception, but got: " + Arrays.toString(((ClassNotFoundException) result).getSuppressed()), 1, ((ClassNotFoundException) result).getSuppressed().length);
+    }
+
+    /**
+     * Loads a class with {@link ClusterExternalizableUtil#loadClass(String)} on a new thread whose context class loader
+     * finds only the classes of the JDK.
+     *
+     * @param className the name of the class to load.
+     * @return the class that was loaded, or what was thrown while loading it.
+     */
+    private static Object loadClassOnThreadWithBootstrapOnlyContextClassLoader(final String className) throws InterruptedException
+    {
+        final AtomicReference<Object> result = new AtomicReference<>();
+        final Thread thread = new Thread(() -> {
+            try {
+                result.set(ClusterExternalizableUtil.loadClass(className));
+            } catch (final Throwable t) {
+                result.set(t);
+            }
+        });
+        thread.setContextClassLoader(new URLClassLoader(new URL[0], null));
+        thread.start();
+        thread.join();
+        return result.get();
+    }
+
+    /**
+     * A class that a stand-in class loader returns in tests.
+     */
+    private static class StandInClass {}
 
     /**
      * Utility class that generates a DataOutput and DataInput that share a common resource, meaning that what is
